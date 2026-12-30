@@ -1,0 +1,806 @@
+---
+title: "Space Jammed: A Basketball Fan’s Guide to Spatial Statistics (student version)"
+subtitle: "A SCORE Network module on spatial statistics with NBA shot data"
+author:
+  - name: Abraham Arbelaez
+    affiliation: Kansas State University
+  - name: Christopher R. Bilder
+    affiliation: Kansas State University
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    number-sections: true
+    code-copy: true
+    embed-resources: true
+    theme: cosmo
+    fig-align: center
+execute:
+  warning: false
+  message: false
+  cache: false
+---
+
+# Welcome
+
+## Introduction
+
+Imagine being given the data from hundreds of thousands of basketball shots! Each shot comes with two coordinates describing where it was taken along with its made/missed outcome. Figure 1 shows one of them: Devin Booker's buzzer-beater against the Los Angeles Clippers on August 4, 2020 ([video and story at NBA.com](https://www.nba.com/news/horry-scale-devin-booker-beats-buzzer-clippers)). In our data, that shot is one row: x = −12.7 ft, y = 12.4 ft, and made = 1.
+
+![Devin Booker's game-winning shot against the Clippers (August 4, 2020), as it appears in the data. The point is plotted at its recorded coordinates; the shot was made.](images/booker_shot.png){#fig-booker fig-alt="Half-court diagram with a single point about 18 feet from the rim on the left side, labeled with its coordinates x = -12.7 and y = 12.4 and the outcome made = 1." width="60%"}
+
+What type of data is this? In a graphical sense, it is a bunch of dots as would be displayed on a shot chart. For spatial statisticians though, there is a rich set of information that can be examined to address goals from different branches of the field:
+
+| Spatial representation | Random component | Goals |
+|:-----------------------|:-----------------------|:-----------------------------------|
+| Point pattern | Shot location | Determine where shots occur |
+| Continuous surface | A response at every location | Estimate the probability of a made shot across the court |
+| Lattice/areal data | A response at court regions | Compare areas of the court |
+
+The data available never changes. What changes is how we represent space. This in turn leads to achievable goals.
+
+## Learning objectives
+
+By completing this module, you should be able to:
+
+1.  Distinguish between the three spatial representations and explain which is best relative to the goals of the analysis.
+2.  Estimate and interpret an intensity surface for a point pattern with a kernel smoother and explain the effect of bandwidth choice.
+3.  Model a binary outcome that varies over space using logistic regression and a spatial smoother along with displaying model uncertainty.
+4.  Build a lattice from point data, define neighbors, measure spatial autocorrelation, and explain how to borrow strength from neighbors.
+5.  Critically evaluate spatial maps relative to sample size, region size, and preferential sampling.
+
+## Methods and technologies
+
+Intensity estimation, kernel smoothing, logistic regression, spatial smoothing (kriging), hexagonal lattices, neighborhood matrices, Moran's I, and conditional autoregressive models.
+
+Software: R. The code uses base R plus two packages for spatial analysis, `spatstat` and `mgcv`.
+
+## Prerequisites
+
+You should be comfortable with:
+
+-   Base R: data frames, logical subsetting, functions, and simple plots.
+-   The Bernoulli distribution and the basics of logistic regression.
+-   Probability density functions, including the normal distribution.
+
+No previous spatial statistics experience is needed.
+
+## How to use this document
+
+Throughout the module you will see three kinds of boxes:
+
+::: callout-note
+## Concept
+
+Short explanations of a statistical idea. Read these carefully.
+:::
+
+::: callout-important
+## Your turn
+
+An exercise. The code chunk that follows contains blanks written as `___`. Replace every `___` with the right code and run the chunk. Each exercise follows a worked example that you can copy from.
+:::
+
+::: callout-warning
+## Think about it
+
+Write a few sentences to answer the question.
+:::
+
+Further material is in the web appendix, "Additional explorations" (`space_jammed_appendix.html`).
+
+## Data
+
+The data contain every field-goal attempt (every shot other than a free throw) from the 2019–2020 National Basketball Association (NBA) regular season. Each row is one shot.
+
+### Data source
+
+Shot locations were collected from [Basketball-Reference.com](https://www.basketball-reference.com), a website of historical sports statistics, using its shot charts. Locations were converted to feet and re-centered on the rim, and player positions were added from the site's season player table. Download the data file `nba_shots_2019_20.csv` from <https://github.com/abraham-arbelaez/basketball> and save it in a folder called `data`, next to this file. Download `court_helpers.R` from the same place and save it next to this file.
+
+### Variable descriptions
+
+| Variable | Description |
+|:------------------|:----------------------------------------------------|
+| `game_id` | Game identifier (date and home team) |
+| `team` | Team of the shooter |
+| `quarter` | Period of the game: 1 to 4 for the four quarters; 5 and 6 for the first and second overtimes |
+| `player` | Name of the shooter |
+| `position` | Shooter's listed position: PG (point guard), SG (shooting guard), SF (small forward), PF (power forward), or C (center) |
+| `x` | Horizontal location in feet from the center of the rim; negative is the left side. The sidelines are at x = −25 and x = 25. |
+| `y` | Vertical location in feet from the center of the rim toward half court. The baseline is at y = −5.25 and half court is at y = 41.75. |
+| `distance` | Distance from the rim in feet, $\sqrt{x^2 + y^2}$ |
+| `shot_value` | 2 for a two-point attempt, 3 for a three-point attempt |
+| `made` | 1 if the shot was made, 0 if it was missed |
+
+# Getting started
+
+## Packages
+
+Install `spatstat` if you have not already (`mgcv` comes with R):
+
+```{r}
+#| eval: false
+install.packages("spatstat")
+```
+
+Then load the packages and the court-drawing functions:
+
+```{r}
+#| label: packages
+library(spatstat)           # point patterns
+library(mgcv)               # logistic regression with spatial smoothing
+source("court_helpers.R")   # draw_court(), new_court(), court_map(), beyond_arc()
+set.seed(2019)              # some steps below use random numbers
+```
+
+You do not need to understand the code in `court_helpers.R` because we are focusing on spatial statistics, rather than graphical statistics, in this module.
+
+## The court
+
+Everything in this module happens on a basketball court. The rim is at (0, 0), the baseline is at the bottom, and half court is at the top.
+
+```{r}
+#| label: fig-court
+#| fig-cap: "An NBA half court in the coordinates used throughout this module (feet)."
+#| fig-width: 5
+#| fig-height: 5
+par(mar = c(0, 0, 0, 0))
+new_court(ylim = c(-5.25, 41.75))
+draw_court(col = "#C8102E")
+```
+
+## The data
+
+Read the data into R:
+
+```{r}
+#| label: read-data
+shots <- read.csv("data/nba_shots_2019_20.csv")
+str(shots)
+```
+
+Shots were taken in many different games, so it is useful to express counts per team-game (one team playing one game). Each game has two teams:
+
+```{r}
+#| label: team-games
+n_games    <- length(unique(shots$game_id))
+team_games <- 2 * n_games
+team_games
+```
+
+A worked example: the field-goal percentage is the proportion of shots that were made. Because `made` is 0 or 1, this proportion is the mean of `made`.
+
+```{r}
+#| label: league-fg
+mean(shots$made)
+```
+
+So about 46% of all shots were made.
+
+::: callout-important
+## Your turn: Exercise 1
+
+A.  Find the proportion of shots that were three-point attempts.
+B.  Find the field-goal percentage for each position. The function `tapply(values, groups, mean)` computes a mean separately for each group.
+:::
+
+```{r}
+#| eval: false
+mean(shots$shot_value == ___)              # (A)
+tapply(shots$___, shots$___, mean)         # (B)
+```
+
+# Three ways to see the court
+
+::: callout-note
+## Concept: three kinds of spatial data
+
+Here $\mathbf{s}$ stands for a location, which is a pair of coordinates $(x, y)$.
+
+1.  Point pattern. The locations themselves are random, and we ask where points tend to occur. Example: the locations of 911 calls in a city.
+2.  Continuous data. A quantity $Z(\mathbf{s})$ exists at every location, but we only observe it at some locations. The response variable value is random, and we want to predict it where we have no data. Example: temperature measured at weather stations.
+3.  Lattice data. The region is divided into a fixed set of areas, and we observe one value per area. What matters is which areas are next to each other. Example: the unemployment rate by county.
+:::
+
+The shots in our data can be put into all three spatial representations:
+
+-   Point pattern: Each shot is a point, and we ask where players choose to shoot.
+-   Continuous data: Each shot gives a 0/1 measurement of an underlying surface $p(\mathbf{s})$, the probability that a shot from location $\mathbf{s}$ is made.
+-   Lattice data: We cover the floor with hexagons and record the number of shots and made shots in each.
+
+::: callout-warning
+## Think about it 1
+
+Classify each data set as a point pattern, continuous data, or lattice data.
+
+A.  The location of every car crash in Kansas in one year.
+B.  Ozone concentrations recorded at 40 air-quality monitors in a state.
+C.  The number of flu cases in each county of a state.
+:::
+
+# The point-pattern view: where do players shoot?
+
+## The shot chart
+
+The most familiar picture is a dot for every shot.
+
+```{r}
+#| label: fig-shot-chart
+#| fig-cap: "Locations of all field-goal attempts in the 2019–2020 NBA regular season."
+#| fig-width: 5
+#| fig-height: 4.2
+#| dev: png
+par(mar = c(0, 0, 0, 0))
+new_court()
+points(shots$x, shots$y, pch = ".", col = rgb(0, 0, 0, 0.05))
+draw_court(col = "#C8102E")
+```
+
+With this many points, the areas near the rim and the three-point line are solid black. We cannot tell how much busier one place is than another, so we need numbers.
+
+## Counting shots per square foot
+
+To compare two areas fairly, we count the shots in each and divide by the size of the area. Compare two areas:
+
+-   The area near the rim: a circle with a radius of 4 ft, so its size is $\pi \times 4^2 = 50.3$ square feet.
+-   The midrange: two-point attempts from 10 ft or farther. This region covers about 839 square feet.
+
+```{r}
+#| label: rim-vs-mid
+rim_shots <- sum(shots$distance < 4)
+mid_shots <- sum(shots$distance >= 10 & shots$shot_value == 2)
+c(rim = rim_shots, midrange = mid_shots)
+
+rim_rate <- rim_shots / (pi * 4^2) / team_games
+mid_rate <- mid_shots / 839 / team_games
+c(rim = rim_rate, midrange = mid_rate)
+```
+
+A team takes about `r round(rim_rate, 2)` shots per square foot near the rim in a game, but only about `r round(mid_rate, 3)` shots per square foot in the midrange. The area near the rim is about `r round(rim_rate / mid_rate)` times busier.
+
+::: callout-note
+## Concept: intensity
+
+The number we just computed is an estimate of the intensity, written $\lambda(\mathbf{s})$: the expected number of points per unit of area (for example, shots per square foot) at location $\mathbf{s}$.
+
+The intensity is not a probability density. A density integrates to 1. The intensity integrates to the expected number of points.
+
+-   If the intensity is the same everywhere in a region, the expected number of points in the region is simply $\lambda \times \text{area}$.
+-   If the intensity changes from place to place, we cut the region into many tiny pieces, compute $\lambda \times \text{area}$ for each piece, and add them up. That sum is what the integral means:
+
+$$
+E[\text{number of points in region } A] = \int_A \lambda(\mathbf{s})\, d\mathbf{s}.
+$$
+
+A pattern whose intensity is the same everywhere, with points placed independently of each other, is said to have complete spatial randomness (it is also known as a homogeneous Poisson process). Basketball shots are clearly not like that.
+:::
+
+::: callout-important
+## Your turn: Exercise 2
+
+The corner three-point areas are two rectangles. Each is 3 ft wide, and each runs from the baseline (y = −5.25) to the height `corner_y` where the arc begins. Find the number of shots per square foot per team-game in the two corners together. Is it closer to the rim rate or the midrange rate?
+:::
+
+```{r}
+#| eval: false
+in_corner   <- abs(shots$x) > ___ & shots$y < corner_y
+corner_area <- 2 * 3 * (corner_y + ___)
+sum(in_corner) / ___ / team_games
+```
+
+## A map of the intensity
+
+We can repeat the calculation for every part of the court. Here the court is cut into 2 ft by 2 ft squares, each with an area of 4 square feet. The function `cut()` finds the square that each shot falls in, and `table()` counts the shots.
+
+```{r}
+#| label: grid-map
+#| fig-width: 5.5
+#| fig-height: 5.5
+x_edges <- seq(-25, 25, by = 2)     # left and right edges of the squares
+y_edges <- seq(-6, 32, by = 2)      # bottom and top edges
+
+counts <- table(cut(shots$x, x_edges), cut(shots$y, y_edges))
+grid_rate <- unclass(counts) / 4 / team_games
+
+rate_breaks <- c(0, 0.005, 0.01, 0.02, 0.05, 0.1, 0.3, 2)
+rate_colors <- hcl.colors(length(rate_breaks) - 1, "Inferno", rev = TRUE)
+
+court_map(x = x_edges[-1] - 1, y = y_edges[-1] - 1, z = grid_rate,
+          breaks = rate_breaks, col = rate_colors,
+          key_title = "Shots per square foot per team-game")
+```
+
+The darkest squares are near the rim. A second dark band follows the three-point line. The long two-point area between them is pale. The map is blocky, and it would look somewhat different if we had placed the squares elsewhere.
+
+## Smoothing: kernel estimates
+
+A kernel estimate removes the blocks. The idea is to replace each shot by a small hill of height centered on the shot, and then to add all of the hills. Where many shots are close together, their hills stack up into a high value. Here is the idea with only three shots along a line:
+
+```{r}
+#| label: fig-bumps
+#| fig-cap: "Three shots (tick marks), one small normal curve for each, and their sum (thick line)."
+#| fig-width: 6
+#| fig-height: 3
+three_shots <- c(2, 3, 7)
+position    <- seq(-1, 10, by = 0.05)
+bumps <- sapply(three_shots, function(s) dnorm(position, mean = s, sd = 0.8))
+
+par(mar = c(4, 4, 1, 1))
+plot(position, rowSums(bumps), type = "l", lwd = 3,
+     xlab = "Position (ft)", ylab = "Shots per foot")
+matlines(position, bumps, lty = 2, col = "grey40")
+rug(three_shots, ticksize = 0.08, lwd = 2)
+```
+
+Each dashed curve has an area of 1, because it is a normal density. The total area under the thick line is therefore 3, the number of shots. This is why the result is an intensity and not a density.
+
+On a court there are two directions, so each hill is a bivariate normal density. Its mean is the shot location $(x_i, y_i)$. The two directions are independent and have the same standard deviation $\sigma$, so the hill is just a product of two ordinary normal densities:
+
+$$
+k_\sigma(\mathbf{s} - \mathbf{s}_i) = \phi_\sigma(x - x_i)\, \phi_\sigma(y - y_i),
+\qquad
+\hat\lambda(\mathbf{s}) = \sum_{i=1}^{n} k_\sigma(\mathbf{s} - \mathbf{s}_i),
+$$
+
+where $\phi_\sigma$ is the normal density with mean 0 and standard deviation $\sigma$. The value $\sigma$ is called the bandwidth. It controls how wide each hill is, and therefore how much we smooth.
+
+The `spatstat` package does this for us. First, it stores the locations together with the region where shots could be recorded (the observation window):
+
+```{r}
+#| label: ppp
+court_window <- owin(xrange = c(-25, 25), yrange = c(-5.25, 41.75))
+shots_ppp <- ppp(x = shots$x, y = shots$y, window = court_window)
+shots_ppp
+```
+
+The warning that some points are duplicated is expected, because locations are recorded on a coarse grid. Next, we compute the kernel estimate:
+
+```{r}
+#| label: kernel
+lambda_hat <- density(shots_ppp, sigma = 0.75, eps = 0.25, positive = TRUE)
+```
+
+The arguments are:
+
+-   `sigma`: The bandwidth in feet. Here it is 9 inches.
+-   `eps`: The width of the small squares (pixels) at which the estimate is computed. Here it is 3 inches. This argument is passed on to another function, so it is described in `?as.mask` rather than in `?density.ppp`.
+-   `positive`: Forces the estimates to be greater than 0, which avoids tiny negative values caused by rounding.
+
+The function also corrects for hills that spill over the edge of the court (this is its default, called edge correction). The result counts shots over the whole season, so we divide by the number of team-games. The function `interp.im()` reads the estimate at any location:
+
+```{r}
+#| label: kernel-values
+places <- data.frame(place = c("Just in front of the rim", "Corner three", "Long two-pointer"),
+                     x = c(0, 23, 12), y = c(1, 0, 12))
+places$rate <- interp.im(lambda_hat, places$x, places$y) / team_games
+places
+```
+
+In a 1 ft by 1 ft square just in front of the rim, we expect a team to take about `r round(places$rate[1], 2)` shots per game. The same square in the corner gets about `r round(places$rate[2], 3)` shots, and at the long two-point location it gets about `r round(places$rate[3], 3)`.
+
+The full map uses the same color classes as before:
+
+```{r}
+#| label: kernel-map
+#| fig-width: 5.5
+#| fig-height: 5.5
+# as.matrix() gives one row for each y, so t() turns it to one row for each x
+court_map(x = lambda_hat$xcol, y = lambda_hat$yrow,
+          z = t(as.matrix(lambda_hat)) / team_games,
+          breaks = rate_breaks, col = rate_colors,
+          key_title = "Shots per square foot per team-game")
+```
+
+::: callout-important
+## Your turn: Exercise 3
+
+Make the map with a very small bandwidth (0.25 ft) and a very large one (4 ft). What goes wrong in each case?
+:::
+
+```{r}
+#| eval: false
+for (sig in c(___, ___)) {
+  lam <- density(shots_ppp, sigma = sig, eps = 0.25, positive = TRUE)
+  court_map(lam$xcol, lam$yrow, t(as.matrix(lam)) / team_games,
+            breaks = rate_breaks, col = rate_colors,
+            main = paste("Bandwidth =", sig, "ft"))
+}
+```
+
+::: callout-warning
+## Think about it 2
+
+Describe the intensity map in basketball terms. Where do players shoot often, and where do they rarely shoot?
+:::
+
+# The continuous view: where do players make their shots?
+
+So far, the locations were the data. Now we change the question: given that a shot is taken at location $\mathbf{s}$, what is the probability that it is made?
+
+Each shot $i$ has an outcome $Y_i$ (1 if made, 0 if missed):
+
+$$
+Y_i \sim \text{Bernoulli}(p(\mathbf{s}_i)).
+$$
+
+We think of $p(\mathbf{s})$ as a surface that exists everywhere on the court, even where nobody has shot.
+
+## A model without space
+
+The simplest reasonable model is a logistic regression on the distance from the rim:
+
+$$
+\log\left(\frac{p}{1 - p}\right) = \beta_0 + \beta_1 \times \text{distance}.
+$$
+
+```{r}
+#| label: glm
+fit_dist <- glm(made ~ distance, family = binomial, data = shots)
+round(coef(summary(fit_dist)), 4)
+exp(coef(fit_dist)["distance"])
+predict(fit_dist, newdata = data.frame(distance = c(3, 15, 25)), type = "response")
+```
+
+The estimate of $\beta_1$ is negative. Each extra foot multiplies the odds of a made shot by about `r round(exp(coef(fit_dist)["distance"]), 3)`, so the odds drop by about `r round(100 * (1 - exp(coef(fit_dist)["distance"])))`% per foot. The last line of output gives the estimated probabilities at 3, 15, and 25 ft.
+
+This model says that all locations at the same distance are equally difficult. A shot from the corner and a shot from straight ahead get the same prediction if their distances match.
+
+## A spatial model
+
+::: callout-note
+## Concept: spatial correlation and kriging
+
+Locations that are close together tend to be similar. Two shots taken a few inches apart probably have almost the same probability of being made. Two shots from opposite corners need not.
+
+We let the probability depend on location through a smooth random surface $w(\mathbf{s})$:
+
+$$
+\log\left(\frac{p(\mathbf{s})}{1 - p(\mathbf{s})}\right) = \beta_0 + w(\mathbf{s}).
+$$
+
+The values of $w$ at two locations are correlated, and the correlation gets weaker as the locations get farther apart. A surface like this is called a Gaussian process. The distance over which the correlation fades away is called the range.
+
+Kriging means predicting the surface at a location by using the nearby observations, giving more weight to the more strongly correlated ones. It also gives a standard error for each prediction.
+:::
+
+The function `bam()` in the `mgcv` package fits this kind of model to large data sets. This takes about 20 seconds.
+
+```{r}
+#| label: fit-gp
+fit_gp <- bam(made ~ s(x, y, bs = "gp", k = 400, m = c(3, 1)),
+              family = binomial, data = shots, discrete = TRUE)
+```
+
+The arguments are:
+
+-   `s(x, y, ...)`: A smooth surface over the two coordinates.
+-   `bs = "gp"`: Build the surface as a Gaussian process.
+-   `m = c(3, 1)`: The first number chooses how the correlation fades with distance (option 3 is a common smooth choice from the Matérn family). The second number is the range, here 1 ft.
+-   `k = 400`: The largest amount of detail the surface is allowed to have.
+-   `family = binomial`: The response is made/missed, as in logistic regression.
+-   `discrete = TRUE`: A shortcut that makes the computation faster.
+
+The range is a choice, much like the bandwidth. The web appendix compares several values.
+
+## Mapping the probability and its uncertainty
+
+We predict at the center of every 6 inch square. We then hide the places where hardly anyone shoots, because there the model is mostly guessing.
+
+```{r}
+#| label: predict-grid
+grid_x <- seq(-24.75, 24.75, by = 0.5)
+grid_y <- seq(-5, 31.5, by = 0.5)
+court_grid <- expand.grid(x = grid_x, y = grid_y)
+
+pred <- predict(fit_gp, newdata = court_grid, type = "link", se.fit = TRUE)
+
+court_grid$p     <- plogis(pred$fit)                        # probability scale
+court_grid$lower <- plogis(pred$fit - 1.96 * pred$se.fit)   # 95% interval
+court_grid$upper <- plogis(pred$fit + 1.96 * pred$se.fit)
+
+busy <- interp.im(lambda_hat, court_grid$x, court_grid$y) / team_games > 2e-4
+court_grid[!busy, c("p", "lower", "upper")] <- NA
+
+# Turns a column of court_grid into a matrix with one row per x
+as_grid <- function(v) matrix(v, nrow = length(grid_x))
+```
+
+The function `plogis()` is the inverse of the logit, $e^\eta / (1 + e^\eta)$.
+
+```{r}
+#| label: map-p
+#| fig-width: 5.5
+#| fig-height: 5.5
+p_breaks <- c(0, 0.3, 0.35, 0.4, 0.45, 0.55, 1)
+court_map(grid_x, grid_y, as_grid(court_grid$p),
+          breaks = p_breaks, col = hcl.colors(6, "Blues 3", rev = TRUE),
+          key_title = "Estimated probability of a made shot")
+```
+
+The next map shows the width of the 95% confidence interval at each location.
+
+```{r}
+#| label: map-width
+#| fig-width: 5.5
+#| fig-height: 5.5
+width <- court_grid$upper - court_grid$lower
+court_map(grid_x, grid_y, as_grid(width),
+          breaks = c(0, 0.04, 0.06, 0.08, 0.12, 1),
+          col = hcl.colors(5, "Reds 3", rev = TRUE),
+          key_title = "Width of the 95% confidence interval")
+```
+
+The intervals are narrowest where there are thousands of shots and widest where shots are rare.
+
+## Expected points per shot
+
+A three-point shot is worth more than a two-point shot. The expected points from a shot at location $\mathbf{s}$ are $p(\mathbf{s})$ times the value of the shot.
+
+::: callout-important
+## Your turn: Exercise 4
+
+Add the value of a shot and the expected points to `court_grid`, and map the result. The function `beyond_arc(x, y)` is `TRUE` behind the three-point line.
+:::
+
+```{r}
+#| eval: false
+court_grid$value <- ifelse(beyond_arc(court_grid$x, court_grid$y), ___, ___)
+court_grid$ep    <- court_grid$___ * court_grid$___
+
+court_map(grid_x, grid_y, as_grid(court_grid$ep),
+          breaks = c(0, 0.8, 0.9, 1, 1.1, 1.2, 3),
+          col = hcl.colors(6, "Blue-Red 3"),
+          key_title = "Expected points per shot")
+```
+
+::: callout-warning
+## Think about it 3
+
+Why might a three-point shot from the corner be worth more than one from straight ahead? Hint: compare the distance from the rim to the three-point line in the two places.
+:::
+
+# The lattice view: zones of the court
+
+Coaches often talk about zones such as the paint, the corners, and the wings. Lattice data make this formal: we divide the court into regions and attach a value to each region.
+
+## Building the hexagons
+
+We use hexagons because each one has up to six neighbors that are all the same distance away. To build them, we place centers 2 ft apart in rows, shifting every other row by 1 ft. Each shot then belongs to the hexagon with the closest center.
+
+```{r}
+#| label: hexagons
+spacing <- 2
+row_y <- seq(-4.5, 31.5, by = spacing * sqrt(3) / 2)
+
+hex <- NULL
+for (r in seq_along(row_y)) {
+  shift <- if (r %% 2 == 0) spacing / 2 else 0
+  hex <- rbind(hex, data.frame(x = seq(-24.5 + shift, 24.5, by = spacing), y = row_y[r]))
+}
+
+front <- shots[shots$y <= 32, ]      # leave out very long shots
+closest <- rep(Inf, nrow(front))     # squared distance to the closest center so far
+front$hex <- 0
+for (j in seq_len(nrow(hex))) {
+  d2 <- (front$x - hex$x[j])^2 + (front$y - hex$y[j])^2
+  nearer <- d2 < closest
+  front$hex[nearer] <- j
+  closest[nearer] <- d2[nearer]
+}
+
+# Number of shots and made shots in each hexagon
+hex$n     <- tabulate(front$hex, nbins = nrow(hex))
+hex$makes <- tabulate(front$hex[front$made == 1], nbins = nrow(hex))
+hex <- hex[hex$n > 0, ]
+hex$raw_fg <- hex$makes / hex$n
+head(hex)
+```
+
+Each row of `hex` is one region: its center, the number of shots `n`, the number of made shots `makes`, and the raw field-goal percentage `raw_fg`. The function below colors each hexagon.
+
+```{r}
+#| label: hex-map
+#| fig-width: 5.5
+#| fig-height: 5.5
+hex_map <- function(values, main = "") {
+  old <- par(mar = c(5, 0.5, 2.5, 0.5))
+  on.exit(par(old))
+  class_of <- cut(pmin(pmax(values, 0.001), 0.999), p_breaks)
+  colors <- hcl.colors(6, "Blues 3", rev = TRUE)
+  new_court(main = main)
+  angle <- seq(30, 330, by = 60) * pi / 180
+  radius <- spacing / sqrt(3)
+  for (i in seq_len(nrow(hex))) {
+    polygon(hex$x[i] + radius * cos(angle), hex$y[i] + radius * sin(angle),
+            col = colors[class_of[i]], border = NA)
+  }
+  draw_court("grey30")
+  legend(x = 0, y = par("usr")[3], xjust = 0.5, yjust = 1, xpd = NA, ncol = 3, bty = "n",
+         cex = 0.8, fill = colors, title = "Field-goal percentage",
+         legend = paste(head(p_breaks, -1) * 100, "to", tail(p_breaks, -1) * 100))
+}
+hex_map(hex$raw_fg, main = "Raw percentages")
+```
+
+The map is noisy. Some hexagons are very dark or very light compared with the hexagons next to them.
+
+::: callout-important
+## Your turn: Exercise 5
+
+Plot `raw_fg` against the number of shots `n`, with `n` on a log scale. Why do hexagons with few shots spread out more? Hint: think about the standard error of a sample proportion.
+:::
+
+```{r}
+#| eval: false
+plot(hex$___, hex$___, log = "x", xlab = "Shots in hexagon", ylab = "Raw field-goal proportion")
+```
+
+## Neighbors
+
+::: callout-note
+## Concept: neighbors and the adjacency matrix
+
+In lattice data, the key idea is which regions are next to each other. Two hexagons are neighbors if they share an edge. We store this in an adjacency matrix $W$, where $w_{ij} = 1$ if regions $i$ and $j$ are neighbors and $w_{ij} = 0$ otherwise.
+:::
+
+Neighboring hexagons have centers exactly 2 ft apart. The function `dist()` computes the distance between every pair of centers.
+
+```{r}
+#| label: neighbors
+distances <- as.matrix(dist(hex[, c("x", "y")]))
+W <- 1 * (distances > 0 & distances < 2.1)
+
+# A few hexagons have no neighbors at all, so we remove them
+keep <- rowSums(W) > 0
+hex <- hex[keep, ]
+W <- W[keep, keep]
+
+table(rowSums(W))    # how many hexagons have 1, 2, ..., 6 neighbors
+```
+
+## Moran's I: are neighbors alike?
+
+::: callout-note
+## Concept: Moran's I
+
+Moran's I measures whether neighboring regions have similar values. For values $z_1, \dots, z_m$ with mean $\bar z$,
+
+$$
+I = \frac{m}{\sum_{i,j} w_{ij}} \cdot \frac{\sum_{i}\sum_{j} w_{ij}(z_i - \bar z)(z_j - \bar z)}{\sum_i (z_i - \bar z)^2}.
+$$
+
+The top of the second fraction adds up products of deviations for every pair of neighbors. If neighbors tend to be on the same side of the mean, the products are positive and $I$ is positive. If values are arranged at random, $I$ is close to 0.
+:::
+
+A small example makes this concrete. Take four regions in a line, where each region is a neighbor of the ones beside it.
+
+```{r}
+#| label: moran-small
+morans_i <- function(z, W) {
+  dev <- z - mean(z)
+  (length(z) / sum(W)) * sum(W * outer(dev, dev)) / sum(dev^2)
+}
+
+W_line <- matrix(c(0, 1, 0, 0,
+                   1, 0, 1, 0,
+                   0, 1, 0, 1,
+                   0, 0, 1, 0), nrow = 4, byrow = TRUE)
+
+morans_i(c(1, 2, 8, 9), W_line)   # similar values are next to each other
+morans_i(c(1, 9, 2, 8), W_line)   # low and high values alternate
+```
+
+The first arrangement gives a positive value and the second a negative value.
+
+To judge whether a value is unusually large, we use a permutation test. If location did not matter, we could shuffle the values among the hexagons without changing anything important. So we shuffle many times, compute Moran's I each time, and see where the real value falls.
+
+```{r}
+#| label: moran-test
+observed <- morans_i(hex$raw_fg, W)
+shuffled <- replicate(999, morans_i(sample(hex$raw_fg), W))
+
+observed
+range(shuffled)
+p_value <- (1 + sum(shuffled >= observed)) / (1 + length(shuffled))
+p_value
+```
+
+The observed value, `r round(observed, 3)`, is compared with 999 values obtained by shuffling. The p-value is the proportion of arrangements (counting the real one) that give a value at least as large. A small p-value is evidence that neighboring hexagons have more similar field-goal percentages than we would expect by chance.
+
+## The CAR model: borrowing strength from neighbors
+
+::: callout-note
+## Concept: conditional autoregressive models
+
+Let $Y_i$ be the number of made shots out of $n_i$ shots in hexagon $i$:
+
+$$
+Y_i \sim \text{Binomial}(n_i, p_i), \qquad \log\left(\frac{p_i}{1 - p_i}\right) = \beta_0 + \phi_i.
+$$
+
+The term $\phi_i$ is the effect of hexagon $i$. A conditional autoregressive (CAR) model says that, given the effects of all other hexagons, $\phi_i$ is normally distributed around the average of its neighbors:
+
+$$
+\phi_i \mid \text{other effects} \sim N\left(\bar\phi_{\text{neighbors of } i},\; \frac{\tau^2}{d_i}\right),
+$$
+
+where $d_i$ is the number of neighbors and $\tau^2$ is a variance estimated from the data. In words, a hexagon is expected to look like its neighbors.
+
+A hexagon with thousands of shots has enough data to speak for itself. A hexagon with 15 shots is pulled toward its neighbors. This is called shrinkage, or borrowing strength.
+:::
+
+The `mgcv` package fits this model with `bs = "mrf"` (Markov random field, another name for this kind of model). It needs a list giving the neighbors of each region.
+
+```{r}
+#| label: fit-car
+hex$region <- factor(seq_len(nrow(hex)))
+neighbor_list <- lapply(seq_len(nrow(hex)), function(i) which(W[i, ] == 1))
+names(neighbor_list) <- levels(hex$region)
+
+fit_car <- gam(cbind(makes, n - makes) ~ s(region, bs = "mrf", xt = list(nb = neighbor_list)),
+               family = binomial, data = hex, method = "REML")
+hex$car_fg <- fitted(fit_car)
+```
+
+The arguments are:
+
+-   `cbind(makes, n - makes)`: The numbers of made and missed shots in each hexagon.
+-   `bs = "mrf"`: Use the CAR structure for the hexagon effects.
+-   `xt = list(nb = neighbor_list)`: Tells the function who the neighbors are.
+-   `method = "REML"`: Restricted maximum likelihood, a standard way to choose how much to smooth.
+
+Here are three hexagons with very few shots and three with very many:
+
+```{r}
+#| label: shrink-values
+ordered <- hex[order(hex$n), c("x", "y", "n", "raw_fg", "car_fg")]
+round(rbind(head(ordered, 3), tail(ordered, 3)), 3)
+```
+
+The estimates for the hexagons with few shots move a long way from the raw percentages. The estimates for the busiest hexagons barely move.
+
+::: callout-important
+## Your turn: Exercise 6
+
+Draw the map of the CAR estimates and compare it with the raw map.
+:::
+
+```{r}
+#| eval: false
+hex_map(hex$___, main = "CAR estimates")
+```
+
+# Wrapping up
+
+## The data didn't change; the question did
+
+| If the question is... | ...treat each shot as | Tool we used |
+|:-----------------------|:-----------------------|:-----------------------|
+| Where do players choose to shoot? | A point in a point pattern | Kernel estimate of the intensity |
+| How likely is a shot to be made at any location? | A 0/1 observation of a continuous surface | Logistic regression with spatial smoothing |
+| How do zones of the court compare? | Part of a region with neighbors | Hexagons, Moran's I, CAR model |
+
+## Preferential sampling: a caution
+
+Players do not shoot from random places. They shoot more often from places where they expect to succeed, and different players choose different places. So the locations of the shots and their outcomes are linked. This is called preferential sampling.
+
+Every map of shooting percentage in this module describes the players who chose to shoot from each place. The models also ignore defenders, the game situation, and who the shooter is.
+
+::: callout-warning
+## Final reflection
+
+In one paragraph, explain to a friend who has never taken a statistics class how the same shot can be a point, a measurement of a probability surface, and a member of a region, and why it matters which one we pick.
+:::
+
+## Additional explorations
+
+The web appendix (`space_jammed_appendix.html`) compares positions, ranges, and hexagon sizes, asks whether the data alone can find the three-point line, and suggests projects.
+
+## Further reading
+
+-   Baddeley, A., Rubak, E. and Turner, R. (2016). *Spatial Point Patterns: Methodology and Applications with R*. CRC Press.
+-   Diggle, P. J., Menezes, R. and Su, T.-L. (2010). Geostatistical inference under preferential sampling. *Journal of the Royal Statistical Society, Series C*, 59(2), 191–232.
+-   Reich, B. J., Hodges, J. S., Carlin, B. P. and Reich, A. M. (2006). A spatial analysis of basketball shot chart data. *The American Statistician*, 60(1), 3–12.
+-   Wikle, C. K., Zammit-Mangion, A. and Cressie, N. (2019). *Spatio-Temporal Statistics with R*. Chapman & Hall/CRC.

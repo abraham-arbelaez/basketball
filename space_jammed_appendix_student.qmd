@@ -1,0 +1,167 @@
+---
+title: "Space Jammed: Additional explorations (student version)"
+subtitle: "Web appendix"
+author:
+  - name: Abraham Arbelaez
+    affiliation: Kansas State University
+  - name: Christopher R. Bilder
+    affiliation: Kansas State University
+date: today
+format:
+  html:
+    toc: true
+    toc-depth: 3
+    toc-location: left
+    number-sections: true
+    code-copy: true
+    embed-resources: true
+    theme: cosmo
+    fig-align: center
+execute:
+  warning: false
+  message: false
+  cache: false
+---
+
+These explorations are optional and can be done in any order after the main module. Run the setup code first.
+
+# Setup
+
+```{r}
+#| label: setup
+library(spatstat)
+library(mgcv)
+source("court_helpers.R")
+set.seed(2019)
+
+shots <- read.csv("data/nba_shots_2019_20.csv")
+team_games <- 2 * length(unique(shots$game_id))
+court_window <- owin(xrange = c(-25, 25), yrange = c(-5.25, 41.75))
+shots_ppp <- ppp(x = shots$x, y = shots$y, window = court_window)
+```
+
+# Do positions shoot from different places?
+
+To compare a position with the league, we turn each intensity into a density by dividing by the number of shots, and then take the ratio. A ratio of 2 means that the position uses a location twice as often as the league does.
+
+```{r}
+#| label: positions
+#| fig-width: 5.5
+#| fig-height: 5.5
+lam_all <- density(shots_ppp, sigma = 1.5, eps = 0.25, positive = TRUE)
+
+relative_map <- function(pos) {
+  pp_pos <- shots_ppp[shots$position == pos]
+  lam_pos <- density(pp_pos, sigma = 1.5, eps = 0.25, positive = TRUE)
+  ratio <- (lam_pos / npoints(pp_pos)) / (lam_all / npoints(shots_ppp))
+  z <- t(as.matrix(ratio))
+  z[t(as.matrix(lam_all)) / team_games < 2e-4] <- NA   # hide nearly empty floor
+  court_map(ratio$xcol, ratio$yrow, z, breaks = c(0, 0.5, 0.8, 1.25, 2, 100),
+            col = hcl.colors(5, "Blue-Red 3"), main = pos,
+            key_title = "Use relative to the league",
+            labels = c("Under half", "0.5 to 0.8", "About the same", "1.25 to 2", "Over double"))
+}
+relative_map("C")
+```
+
+::: callout-important
+## Your turn: Exercise A1
+
+Make the same map for point guards. How does it differ from the map for centers?
+:::
+
+```{r}
+#| eval: false
+relative_map(___)
+```
+
+# How much does the range matter?
+
+The spatial model in the main module used a range of 1 ft. Akaike's information criterion (AIC) compares models, with smaller values being better. This takes about 1 minute.
+
+::: callout-important
+## Your turn: Exercise A2
+
+Fit the model with ranges of 1, 3, and 10 ft. Which has the smallest AIC? Are the differences large?
+:::
+
+```{r}
+#| eval: false
+for (r in c(1, 3, 10)) {
+  fit <- bam(made ~ s(x, y, bs = "gp", k = 400, m = c(3, ___)),
+             family = binomial, data = shots, discrete = TRUE)
+  print(c(range = r, AIC = AIC(___)))
+}
+```
+
+# Does the size of the regions matter?
+
+::: callout-important
+## Your turn: Exercise A3
+
+In the main module, change `spacing` from 2 to 4 and the neighbor cutoff from 2.1 to 4.1, and run the lattice code again. What happens to the map and to Moran's I?
+:::
+
+# Can the data find the three-point line?
+
+Pretend that you have never watched basketball. Walk away from the rim in one direction and record the logarithm of the intensity at every step. If something on the floor changes how players behave, the intensity should jump there.
+
+```{r}
+#| label: walk
+#| fig-width: 6
+#| fig-height: 3.5
+lam_line <- density(shots_ppp, sigma = 0.5, eps = 0.1, positive = TRUE)
+
+walk_out <- function(angle) {
+  r <- seq(15, 30, by = 0.1)                      # distances from the rim
+  x <- r * cos(angle * pi / 180)
+  y <- r * sin(angle * pi / 180)
+  on_court <- abs(x) <= 25 & y <= 41.75
+  w <- data.frame(r = r, x = x, y = y)[on_court, ]
+  w$log_lambda <- log(interp.im(lam_line, w$x, w$y))
+  w$slope <- c(NA, diff(w$log_lambda)) / 0.1      # change per foot
+  w
+}
+
+walk45 <- walk_out(45)                            # 45 degrees from the baseline
+par(mar = c(4, 4, 1, 1))
+plot(walk45$r, walk45$log_lambda, type = "l",
+     xlab = "Distance from the rim (ft)", ylab = "Log intensity")
+```
+
+::: callout-important
+## Your turn: Exercise A4
+
+A.  Find the distance at which `slope` is largest in `walk45`. Compare it with the official three-point distance, 23.75 ft.
+B.  Repeat for angles from 1.5 to 178.5 degrees in steps of 3, and plot the locations that you find on a court without its three-point line.
+:::
+
+```{r}
+#| eval: false
+walk45$r[which.max(walk45$___)]                             # (A)
+
+angles <- seq(1.5, 178.5, by = 3)                           # (B)
+found <- do.call(rbind, lapply(angles, function(a) {
+  w <- walk_out(a)
+  w[which.max(w$___), c("x", "y")]
+}))
+new_court()
+draw_court("grey60", three = FALSE)
+points(found$x, found$y, pch = 16, col = "#C8102E")
+```
+
+::: callout-warning
+## Think about it A1
+
+Players shoot far more often just behind the line than just in front of it. Does this mean that a player who steps back from 23 ft to 24 ft has the same chance of making the shot? Why can these data not answer that?
+:::
+
+# Project ideas
+
+1.  Pick a player with many shots. Map their intensity and compare it with the league. Which bandwidth works with fewer shots?
+2.  Add `position` to the spatial model, for example `made ~ position + s(x, y, bs = "gp", k = 300, m = c(3, 1))`. After accounting for location, do positions still differ?
+3.  Compare where shots are taken in the first and fourth quarters.
+
+# Further reading
+
+-   Fox, A., Manisera, M., Sandri, M. and Zuccolotto, P. (2022). Analyzing basketball data with BasketballAnalyzeR. *CHANCE*, 35(3), 42–56.
